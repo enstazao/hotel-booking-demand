@@ -15,7 +15,3 @@ python -m pip install -r requirements.txt
 python -m ipykernel install --user --name ml2_project_env --display-name "ml2_project_env"
 jupyter lab
 ```
-
-Select the **ml2_project_env** kernel and open `hotel_booking.ipynb`.
-# hotel-booking-demand
-# hotel-booking-demand
