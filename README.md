@@ -12,6 +12,5 @@ The conda environment is named `ml2_project_env`. Run this from the project fold
 conda create -n ml2_project_env python=3.11 pip -y
 conda activate ml2_project_env
 python -m pip install -r requirements.txt
-python -m ipykernel install --user --name ml2_project_env --display-name "ml2_project_env"
 jupyter lab
 ```
