@@ -37,7 +37,7 @@ class TrainConfig:
 
 
 class AttentionHead(nn.Module):
-    """One head of masked (causal) self-attention"""
+    """One head of self-attention. Every token attends to every other token."""
 
     def __init__(self, config: ModelConfig, head_size: int) -> None:
         super().__init__()
@@ -53,17 +53,7 @@ class AttentionHead(nn.Module):
             in_features=config.n_embd, out_features=head_size, bias=False
         )
 
-        # dont want to have to recreate the lower triangular for masking every use.
-        # so it gets stored in a buffer.
-        # a buffer is part of the module's state
-        # but is not a parameter, so the optimizer doesn't train it
-        self.register_buffer(
-            name="tril",
-            tensor=torch.tril(input=torch.ones(config.block_size, config.block_size)),
-        )
-
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        B, T, C = x.shape
         k = self.key(x)  # (B, T, hs)
         q = self.query(x)  # (B, T, hs)
         v = self.value(x)  # (B, T, hs)
@@ -72,12 +62,6 @@ class AttentionHead(nn.Module):
         # x^{-0.5} = 1/sqrt(x)
         # (B, T, hs) @ (B, hs, T) -> (B, T, T)
         scores = q @ k.transpose(-2, -1) * k.shape[-1] ** -0.5
-
-        # hide (mask) the future.
-        # tril is built once as TxT
-        # but T can be shorter than block_size during generation.
-        # so it has to be sliced up to T
-        scores = scores.masked_fill(self.tril[:T, :T] == 0, float("-inf"))
 
         # attention weights
         weights = F.softmax(input=scores, dim=-1)  # (B, T, T)
@@ -200,11 +184,8 @@ class GPT(nn.Module):
         # print("Embedding table:")
         # print(f"  {self.token_embedding_table}")
         # print(f"  {self.token_embedding_table.weight.detach()}")
-        self.position_embedding_table = nn.Embedding(
-            num_embeddings=config.block_size, embedding_dim=config.n_embd
-        )  # (T,C)
 
-        # aiayn also applies dropout to embeddings and pos encodings
+        # aiayn also applies dropout to the embeddings
         # zeroes out features of the embedding vectors
         self.embd_dropout = nn.Dropout(p=config.dropout)
 
@@ -225,22 +206,10 @@ class GPT(nn.Module):
     def forward(
         self, xb: torch.Tensor, yb: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        B, T = xb.shape
-
         # integer array indexing to get embeddings
-        tok_embd = self.token_embedding_table(xb)  # (B,T,C)
+        x = self.token_embedding_table(xb)  # (B,T,C)
 
-        # get position encodings
-        pos_embd = self.position_embedding_table(
-            torch.arange(end=T, device=xb.device)
-        )  # T, C
-
-        # enrich embeddings with positional encoding
-        # now x holds not just the token identities (the token embeddings)
-        # but also the positions at which they occur
-        x = tok_embd + pos_embd  # (B,T,C) + (T,C) = (B,T,C)
-
-        # aiayn also applies dropout to embeddings and pos encodings
+        # aiayn also applies dropout to the embeddings
         # zeroes out features of the embedding vectors
         x = self.embd_dropout(x)  # (B,T,C)
 
