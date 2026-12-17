@@ -73,3 +73,14 @@ I have a few general comments as you work on your projects:
 - Include a short abstract (three or four sentences) and a table of contents at the beginning.
 - Cite the literature and other sources you use, and acknowledge any tools or other assistance you relied on.
 - Keep it concise. LLMs can be rather wordy, and I’ll be reading all your reports! ;-)
+
+## Feedback
+
+Feedback from the professor so far.
+
+Try to explicitly distinguish between optimization methods and regularization. 
+
+Some remarks:
+
+- I do not understand the classification task: why should it be interesting to predict check.out, canceled, no.show from data. Can you explain the motivation for this?
+- you could/should distingush between intrinsic (Implicit) and extrensic (explicit) regularization. For implicit case, also early stopping seams to always be a good idea, for extrensic it would be worthwile to consider also loss functio regularization (for the MLP).
