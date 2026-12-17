@@ -4,12 +4,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from tokenizer import Tokenizer
-
-torch.manual_seed(seed=1337)  # type: ignore
-device = "cuda" if torch.cuda.is_available() else "cpu"
-# torch.set_printoptions(profile="full", linewidth=150)  # type: ignore
-
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -238,7 +232,7 @@ class GPT(nn.Module):
 
         # get position encodings
         pos_embd = self.position_embedding_table(
-            torch.arange(end=T, device=device)
+            torch.arange(end=T, device=xb.device)
         )  # T, C
 
         # enrich embeddings with positional encoding
@@ -278,38 +272,6 @@ class GPT(nn.Module):
         for i, row in enumerate(iterable=self.token_embedding_table.weight.detach()):
             print(f"{i}: {row}")
 
-    def generate(self, idcs: torch.Tensor, max_new_tokens: int) -> torch.Tensor:
-        """Autoregressive loop
-        Extend the B batches of size T by a new token one at a time.
-        Continually generate across batches in the time dimension.
-        From (B,T) to (B,T+1), then (B,T+2) and so on.
-        """
-        for _ in range(max_new_tokens):
-            # the position table and the mask only cover block_size positions
-            # so the model can only work with block_size tokens at a time
-            idcs_cond = idcs[:, -self.config.block_size :]
-
-            # do a prediction
-            # calls the forward pass of the model
-            # the returned logits are of shape (B,T,V)
-            # they are essentialy scores for all possible next tokens
-            logits, _ = self(idcs_cond)
-
-            # get the last token from each block
-            # it represents the prediction for the token that comes next
-            # the earlier positions actually predict tokens we already have
-            logits = logits[:, -1, :]
-
-            # turn scores into nice probabilities
-            probs = F.softmax(input=logits, dim=1)
-
-            # sample a likely token from the prob distribution
-            idx_next = torch.multinomial(input=probs, num_samples=1)
-
-            # append the token to the end of the sequence
-            idcs = torch.cat(tensors=(idcs, idx_next), dim=1)
-
-        return idcs
 
 
 def train(
@@ -389,116 +351,3 @@ def get_batch(
     x = torch.stack(tensors=[data[i : i + block_size] for i in ix])
     y = torch.stack(tensors=[data[i + 1 : i + block_size + 1] for i in ix])
     return x, y
-
-
-def main() -> None:
-    with open(file="input.txt", mode="r", encoding="utf-8") as f:
-        text = f.read()
-
-    tokenizer = Tokenizer(text)
-
-    # Set up model HP
-    model_config = ModelConfig(
-        vocab_size=len(tokenizer.vocab),
-        block_size=8,
-        n_embd=32,
-        n_head=4,
-        n_layer=6,
-        ffwd_expansion=4,
-        dropout=0.1,
-    )
-    print(model_config)
-
-    # Set up train HP
-    train_config = TrainConfig(
-        batch_size=32,
-        max_iters=5000,
-        learning_rate=1e-3,
-        eval_interval=300,
-        eval_iters=200,
-    )
-    print(train_config)
-
-    # encoding = tokenizer.encode(s="Hello World")
-    # decoding = tokenizer.decode(encoding)
-    # print(f"Encoded 'Hello World': {encoding}")
-    # print(f"Decoded 'Hello World': {decoding}")
-    print(f"Device: {device}")
-    data = torch.tensor(data=tokenizer.encode(s=text), dtype=torch.long, device=device)
-    # print(f"Data shape: {data.shape} Data Type: {data.dtype}")
-    # n_chars = 6
-    # print(f"First {n_chars} characters: {data[:n_chars]}")
-
-    print("Splitting dataset: ")
-    split_n = int(0.9 * len(data))
-    train_data = data[:split_n]
-    val_data = data[split_n:]
-    print(f"  Test: 1 - {len(train_data):_}")
-    print(f"  Val: {len(train_data) + 1:_} - {len(data):_}")
-
-    # x = train_data[: model_config.block_size]
-    # y = train_data[1 : model_config.block_size + 1]  # offset by one
-
-    # xb, yb = get_batch(
-    #     data=train_data,
-    #     block_size=model_config.block_size,
-    #     batch_size=train_config.batch_size,
-    # )
-    # print("Example input:")
-    # print(f"  {xb.size()}")
-    # print(f"  {xb}")
-    # print("Decoded input:")
-    # for row in xb.tolist():
-    #     print(f"  {tokenizer.decode(row)!r}")
-    # print("Example target:")
-    # print(f"  {yb.size()}")
-    # print(f"  {yb}")
-    # print("Decoded target:")
-    # for row in yb.tolist():
-    #     print(f"  {tokenizer.decode(row)!r}")
-
-    # moves all parameters and buffers (e.g. tril) to the device.
-    # the pytorch docs advise to do this before creating the optimizer.
-    m = GPT(config=model_config).to(device)
-    # logits, loss = m(xb, yb)  # calls m.forward()
-    # print("GPT:")
-    # print(f"  Logits shape: {logits.shape}")
-    # print(f"  Loss: {loss}")
-
-    # print("Example generation before train:")
-    # start = torch.zeros(
-    #     size=(1, 1), dtype=torch.long
-    # )  # need to make this a 64, because for us 64 is \n
-    # tokens = m.generate(idcs=start, max_new_tokens=100)[0]
-    # print(f"  {tokenizer.decode(tokens.tolist())!r}")
-    # m.print_embeddings()
-
-    # -- do training loop --
-    optimizer = torch.optim.AdamW(params=m.parameters(), lr=train_config.learning_rate)
-    print(f"Starting training loop with {train_config.max_iters} iterations...")
-    train(
-        train_data=train_data,
-        val_data=val_data,
-        model=m,
-        optimizer=optimizer,
-        config=train_config,
-        block_size=model_config.block_size,
-    )
-    print("Training finished.")
-
-    # -- do prediction --
-    # start from a newline, so the model begins like a new line of the play.
-    # shape (1, 1): one batch with one token.
-    start = torch.tensor(
-        data=[tokenizer.encode(s="\n")], dtype=torch.long, device=device
-    )
-    print("Generation after training: ")
-    # eval mode turns dropout off
-    # add it here so that generation uses the full NN
-    m.eval()
-    tokens = m.generate(idcs=start, max_new_tokens=200)[0]
-    print(f"  {tokenizer.decode(tokens.tolist())!r}")
-
-
-if __name__ == "__main__":
-    main()
