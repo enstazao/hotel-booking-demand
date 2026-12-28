@@ -7,8 +7,12 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, Dataset
 
-# these columns are recorded together with the target and give it away
-LEAKING_COLUMNS = ["is_canceled", "reservation_status_date"]
+# these columns give the target away
+LEAKING_COLUMNS = [
+    "is_canceled",  # 1 for Canceled and No-Show
+    "reservation_status_date",  # date of the last status change
+    "assigned_room_type",  # can change at check-in, so a change hints at an arrival
+]
 
 
 @dataclass(frozen=True)
