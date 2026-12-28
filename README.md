@@ -31,16 +31,17 @@ uv run jupyter lab
 
 ### Cleaned data
 
-`cleaned_hotel_bookings.csv` has 87,230 bookings, 23 features, and the target `reservation_status`.
+`cleaned_hotel_bookings.csv` has 119,210 bookings, 22 features (14 numerical and 8 categorical), and the target `reservation_status`.
 
-- Exact duplicate rows and bookings with no guests are removed.
+- Bookings with no guests are removed. Identical rows are kept, because each row is a real booking.
 - Columns that reveal the outcome, overlap with others, or add little are removed.
-- `agent`, `company`, and `country` are replaced by `has_agent`, `has_company`, and `country_group`.
+- `country` is removed because it is often only known correctly at check-in.
+- `company` is replaced by `has_company`. `agent` is kept as a category.
 - Missing values are filled, and the daily rate (`adr`) is capped at 500.
 
 ### Loader
 
-`clean_hotel_data_loader.py` reads the cleaned data, splits it into 70% train, 15% validation, and 15% test, then encodes and scales the features.
+`clean_hotel_data_loader.py` reads the cleaned data, splits it into 70% train, 15% validation, and 15% test, then encodes and scales the features. Identical bookings always go to the same split. Agents with fewer than 50 training bookings are grouped as `Other`.
 
 ```python
 from clean_hotel_data_loader import load_hotel_data
@@ -49,7 +50,7 @@ data = load_hotel_data()
 train_loader = data["train_loader"]
 val_loader = data["val_loader"]
 test_loader = data["test_loader"]
-n_features = data["n_features"]  # 61
+n_features = data["n_features"]  # 164
 ```
 
 This loader uses different rows and a different split than `data_loader.py`, so scores from the two are not directly comparable.
