@@ -1,8 +1,30 @@
+from collections.abc import Hashable
 from dataclasses import dataclass
 
+import pandas as pd
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+CATEGORICAL_COLUMNS = [
+    "hotel",
+    "arrival_date_month",
+    "meal",
+    "country",
+    "market_segment",
+    "distribution_channel",
+    "is_repeated_guest",
+    "reserved_room_type",
+    "deposit_type",
+    "agent",
+    "company",
+    "customer_type",
+]
+
+# special symbols
+CLS = "<cls>"  # summary token, belongs to no column
+MISSING = "<missing>"  # the cell is empty
+OTHER = "<other>"  # the value is rare or not in the training data
 
 
 @dataclass(frozen=True)
@@ -34,6 +56,60 @@ class TrainConfig:
     learning_rate: float
     eval_interval: int  # print the loss every eval_interval iterations
     eval_iters: int
+
+
+class TableTokenizer:
+    """Turns the categorical columns of a table into token ids.
+
+    Each (column, value) pair gets its own id. The value alone is not enough,
+    because columns can share values: "Direct" is both a market_segment
+    and a distribution_channel.
+    All pairs share one vocabulary, so one embedding table is enough.
+    """
+
+    def __init__(
+        self, train_df: pd.DataFrame, columns: list[str], min_count: int
+    ) -> None:
+        """Build the vocabulary. Pass only training data, so nothing leaks from val or test.
+
+        Values with fewer than min_count training rows become OTHER. A token OTHER is needed
+        in case there are values unseen during traning in the validation set.
+        But the OTHER token needs training samples, or it will be random values.
+        Using the infrequent tokens as training samples for OTHER is the best way to make it
+        work.
+        """
+        self.columns = columns
+
+        # the position in this list is the token id
+        self.vocab: list[tuple[str, Hashable]] = [(CLS, CLS)]
+
+        # go through the columns one by one and number every pair.
+        for column in columns:
+            counts = train_df[column].value_counts()  # ignores empty cells
+            frequent_values = sorted(counts[counts >= min_count].index)
+            self.vocab += [
+                (column, value) for value in [MISSING, OTHER, *frequent_values]
+            ]
+
+        self.token_to_id = {token: i for i, token in enumerate(self.vocab)}
+
+    def encode(self, df: pd.DataFrame) -> torch.Tensor:
+        """Return the token ids, one row per booking and one column per feature."""
+        ids = {}
+        for column in self.columns:
+            value_to_id = {
+                value: i
+                for (col, value), i in self.token_to_id.items()
+                if col == column
+            }
+            column_ids = df[column].map(value_to_id)
+            column_ids = column_ids.fillna(value_to_id[OTHER])
+            ids[column] = column_ids.mask(df[column].isna(), value_to_id[MISSING])
+
+        return torch.tensor(pd.DataFrame(ids).to_numpy(), dtype=torch.long)  # (N,T)
+
+    def decode(self, ids: list[int]) -> list[tuple[str, Hashable]]:
+        return [self.vocab[i] for i in ids]
 
 
 class AttentionHead(nn.Module):
@@ -240,7 +316,6 @@ class GPT(nn.Module):
     def print_embeddings(self) -> None:
         for i, row in enumerate(iterable=self.token_embedding_table.weight.detach()):
             print(f"{i}: {row}")
-
 
 
 def train(
