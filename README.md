@@ -22,3 +22,34 @@ uv venv --python 3.11
 uv pip install -r requirements.txt
 uv run jupyter lab
 ```
+
+## EDA and cleaned data
+
+### Notebook
+
+`hotel_booking_eda_preprocessing.ipynb` explores the bookings with plots, compares the main features with the reservation status, selects the features, and saves the cleaned data.
+
+### Cleaned data
+
+`cleaned_hotel_bookings.csv` has 87,230 bookings, 23 features, and the target `reservation_status`.
+
+- Exact duplicate rows and bookings with no guests are removed.
+- Columns that reveal the outcome, overlap with others, or add little are removed.
+- `agent`, `company`, and `country` are replaced by `has_agent`, `has_company`, and `country_group`.
+- Missing values are filled, and the daily rate (`adr`) is capped at 500.
+
+### Loader
+
+`clean_hotel_data_loader.py` reads the cleaned data, splits it into 70% train, 15% validation, and 15% test, then encodes and scales the features.
+
+```python
+from clean_hotel_data_loader import load_hotel_data
+
+data = load_hotel_data()
+train_loader = data["train_loader"]
+val_loader = data["val_loader"]
+test_loader = data["test_loader"]
+n_features = data["n_features"]  # 61
+```
+
+This loader uses different rows and a different split than `data_loader.py`, so scores from the two are not directly comparable.
