@@ -51,11 +51,15 @@ class ModelConfig:
 
 @dataclass(frozen=True)
 class TrainConfig:
-    batch_size: int  # (dim B) independent sequences to process parallelly in one pass
-    max_iters: int  # training iterations
-    learning_rate: float
-    eval_interval: int  # print the loss every eval_interval iterations
-    eval_iters: int
+    batch_size: int  # (dim B) bookings to process in parallel in one pass
+    n_epochs: int  # one epoch is one pass over all training bookings
+
+
+@dataclass(frozen=True)
+class EpochResult:
+    epoch: int
+    train_loss: float
+    val_loss: float
 
 
 class TableTokenizer:
@@ -315,79 +319,53 @@ class GPT(nn.Module):
 
 
 def train(
-    train_data: torch.Tensor,
-    val_data: torch.Tensor,
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
+    train_x: torch.Tensor,  # (N,T) token ids
+    train_y: torch.Tensor,  # (N) class indices
+    val_x: torch.Tensor,
+    val_y: torch.Tensor,
     config: TrainConfig,
-    block_size: int,
-) -> None:
-    for i in range(config.max_iters):
-        # evaluate loss every couple of epochs
-        # also evaluate after the last iteration to get the final loss
-        if i % config.eval_interval == 0 or i == config.max_iters - 1:
-            losses = estimate_loss(
-                splits={"train": train_data, "val": val_data},
-                model=model,
-                config=config,
-                block_size=block_size,
-            )
-            print(
-                f"Step {i:>5}: train loss {losses['train']:.4f}, "
-                f"val loss {losses['val']:.4f}"
-            )
+) -> list[EpochResult]:
+    """Train the model and return the losses of every epoch."""
+    history: list[EpochResult] = []
 
-        xb, yb = get_batch(
-            data=train_data, block_size=block_size, batch_size=config.batch_size
+    for epoch in range(1, config.n_epochs + 1):
+        model.train()  # turns dropout on
+
+        # visit every booking once per epoch, in a new random order
+        order = torch.randperm(len(train_x), device=train_x.device)
+        for batch in order.split(config.batch_size):
+            _, loss = model(train_x[batch], train_y[batch])
+            optimizer.zero_grad(set_to_none=True)  # reset gradients
+            loss.backward()  # compute gradients
+            optimizer.step()  # adjust weights using gradients
+
+        result = EpochResult(
+            epoch=epoch,
+            train_loss=compute_loss(model, train_x, train_y, config.batch_size),
+            val_loss=compute_loss(model, val_x, val_y, config.batch_size),
         )
-        _, loss = model(xb, yb)
-        optimizer.zero_grad(set_to_none=True)  # reset gradients
-        loss.backward()  # compute gradients
-        optimizer.step()  # adjust weights using gradients
+        history.append(result)
+        print(
+            f"Epoch {epoch:>3}: train loss {result.train_loss:.4f}, "
+            f"val loss {result.val_loss:.4f}"
+        )
+
+    return history
 
 
 @torch.no_grad()  # no backprop needed
-def estimate_loss(
-    splits: dict[str, torch.Tensor],
-    model: nn.Module,
-    config: TrainConfig,
-    block_size: int,
-) -> dict[str, float]:
-    """Estimate loss by averaging over a number of batches from train and val splits.
+def compute_loss(
+    model: nn.Module, x: torch.Tensor, y: torch.Tensor, batch_size: int
+) -> float:
+    """Mean loss over all bookings in x."""
+    model.eval()  # turns dropout off
 
-    Draw eval_iters many batches for test and val split.
-    For each batch, calculate the loss by running the model on the batch.
-    At the end, average the loss of all eval_iters batches by split.
-    Gives a less noisy estimate of the loss.
-    """
-    # some pytorch features (e.g. dropoff) behave differently in eval / train
-    # so we have to turn it on / off explicitly
-    model.eval()
-
-    # dict of train / val losses
-    losses: dict[str, float] = {}
-
-    # for train and val split, draw some batches
-    # run the model on it and average their loss by split
-    for name, data in splits.items():
-        batch_losses = torch.zeros(config.eval_iters)
-        for i in range(config.eval_iters):
-            xb, yb = get_batch(
-                data=data, block_size=block_size, batch_size=config.batch_size
-            )
-            _, loss = model(xb, yb)
-            batch_losses[i] = loss.item()
-        losses[name] = batch_losses.mean().item()
-
-    model.train()
-    return losses
-
-
-def get_batch(
-    data: torch.Tensor, block_size: int, batch_size: int
-) -> tuple[torch.Tensor, torch.Tensor]:
-    ix = torch.randint(low=0, high=len(data) - block_size, size=(batch_size,))
-    # print(f"Starting indeces for current batch: {ix}")
-    x = torch.stack(tensors=[data[i : i + block_size] for i in ix])
-    y = torch.stack(tensors=[data[i + 1 : i + block_size + 1] for i in ix])
-    return x, y
+    total_loss = 0.0
+    for xb, yb in zip(x.split(batch_size), y.split(batch_size)):
+        _, loss = model(xb, yb)
+        # the loss is a batch mean and the last batch can be smaller,
+        # so weight it by the number of bookings
+        total_loss += loss.item() * len(xb)
+    return total_loss / len(x)
