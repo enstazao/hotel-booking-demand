@@ -52,5 +52,3 @@ val_loader = data["val_loader"]
 test_loader = data["test_loader"]
 n_features = data["n_features"]  # 164
 ```
-
-This loader uses different rows and a different split than `data_loader.py`, so scores from the two are not directly comparable.
