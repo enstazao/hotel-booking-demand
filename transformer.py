@@ -387,3 +387,11 @@ def compute_loss(
         # so weight it by the number of bookings
         total_loss += loss.item() * len(xb)
     return total_loss / len(x)
+
+
+@torch.no_grad()  # no backprop needed
+def predict(model: nn.Module, x: torch.Tensor) -> list[int]:
+    """Return the class index with the highest score for each booking."""
+    model.eval()  # turns dropout off
+    logits, _ = model(x)  # (N,n_classes)
+    return logits.argmax(dim=1).tolist()
