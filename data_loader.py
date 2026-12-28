@@ -12,6 +12,7 @@ LEAKING_COLUMNS = [
     "is_canceled",  # 1 for Canceled and No-Show
     "reservation_status_date",  # date of the last status change
     "assigned_room_type",  # can change at check-in, so a change hints at an arrival
+    "country",  # often only known correctly after check-in
 ]
 
 

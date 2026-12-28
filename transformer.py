@@ -11,7 +11,6 @@ CATEGORICAL_COLUMNS = [
     "hotel",
     "arrival_date_month",
     "meal",
-    "country",
     "market_segment",
     "distribution_channel",
     "is_repeated_guest",
