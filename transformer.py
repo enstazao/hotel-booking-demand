@@ -1,3 +1,4 @@
+import copy
 from collections.abc import Hashable
 from dataclasses import dataclass
 
@@ -52,7 +53,8 @@ class ModelConfig:
 @dataclass(frozen=True)
 class TrainConfig:
     batch_size: int  # (dim B) bookings to process in parallel in one pass
-    n_epochs: int  # one epoch is one pass over all training bookings
+    max_epochs: int  # one epoch is one pass over all training bookings
+    patience: int  # stop after this many epochs without a better val loss
 
 
 @dataclass(frozen=True)
@@ -327,10 +329,16 @@ def train(
     val_y: torch.Tensor,
     config: TrainConfig,
 ) -> list[EpochResult]:
-    """Train the model and return the losses of every epoch."""
-    history: list[EpochResult] = []
+    """Train with early stopping and return the losses of every epoch.
 
-    for epoch in range(1, config.n_epochs + 1):
+    Afterwards the model holds the weights of the epoch with the lowest val loss.
+    """
+    history: list[EpochResult] = []
+    best_epoch = 0
+    best_val_loss = float("inf")
+    best_weights = copy.deepcopy(model.state_dict())
+
+    for epoch in range(1, config.max_epochs + 1):
         model.train()  # turns dropout on
 
         # visit every booking once per epoch, in a new random order
@@ -352,6 +360,16 @@ def train(
             f"val loss {result.val_loss:.4f}"
         )
 
+        if result.val_loss < best_val_loss:
+            best_epoch = epoch
+            best_val_loss = result.val_loss
+            # copy, because the optimizer changes the weights in place
+            best_weights = copy.deepcopy(model.state_dict())
+        elif epoch - best_epoch >= config.patience:
+            break
+
+    model.load_state_dict(best_weights)
+    print(f"Best epoch: {best_epoch} with val loss {best_val_loss:.4f}")
     return history
 
 
