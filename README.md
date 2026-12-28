@@ -14,3 +14,11 @@ conda activate ml2_project_env
 python -m pip install -r requirements.txt
 jupyter lab
 ```
+
+Alternative with uv:
+
+```bash
+uv venv --python 3.11
+uv pip install -r requirements.txt
+uv run jupyter lab
+```
