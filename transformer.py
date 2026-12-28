@@ -30,7 +30,7 @@ OTHER = "<other>"  # the value is rare or not in the training data
 @dataclass(frozen=True)
 class ModelConfig:
     vocab_size: int  # (dim V) comes from the tokenizer at runtime
-    block_size: int  # (dim T) max context_length for prediction
+    n_classes: int  # number of target classes to predict
     n_embd: int  # (dim C) size of a token embedding, 512 in reference paper
     n_head: int  # number of independent attention heads
     n_layer: int  # number of stacked transformer blocks
@@ -94,8 +94,8 @@ class TableTokenizer:
         self.token_to_id = {token: i for i, token in enumerate(self.vocab)}
 
     def encode(self, df: pd.DataFrame) -> torch.Tensor:
-        """Return the token ids, one row per booking and one column per feature."""
-        ids = {}
+        """Return the token ids. Each row holds CLS, then one token per feature."""
+        ids = {CLS: pd.Series(self.token_to_id[(CLS, CLS)], index=df.index)}
         for column in self.columns:
             value_to_id = {
                 value: i
@@ -106,7 +106,7 @@ class TableTokenizer:
             column_ids = column_ids.fillna(value_to_id[OTHER])
             ids[column] = column_ids.mask(df[column].isna(), value_to_id[MISSING])
 
-        return torch.tensor(pd.DataFrame(ids).to_numpy(), dtype=torch.long)  # (N,T)
+        return torch.tensor(pd.DataFrame(ids).to_numpy(), dtype=torch.long)  # (N,T), T = 1 + number of columns
 
     def decode(self, ids: list[int]) -> list[tuple[str, Hashable]]:
         return [self.vocab[i] for i in ids]
@@ -271,9 +271,10 @@ class GPT(nn.Module):
             *[GPTBlock(config=config) for _ in range(config.n_layer)]
         )  # n_layer x (B,T,C)
 
-        self.lm_head = nn.Linear(
-            in_features=config.n_embd, out_features=config.vocab_size
-        )  # weight (V, C), maps C to V
+        # turns the CLS vector into one score per class
+        self.classification_head = nn.Linear(
+            in_features=config.n_embd, out_features=config.n_classes
+        )
 
         # store config in the model as well
         # proven to be helpful
@@ -292,24 +293,19 @@ class GPT(nn.Module):
         # pass embeddings through the stack of sequentials blocks
         x = self.blocks(x)  # (B,T,C)
 
-        # use linear layer to project embeddings to vocabulary space
-        logits = self.lm_head(x)  # (B,T,V)
+        # CLS is the first token of every row.
+        # it carries no booking data itself, but through attention
+        # it has collected information from all feature tokens
+        cls_vector = x[:, 0, :]  # (B,C)
 
-        # print(f"Logits: {logits}")
+        # one score per class for each booking
+        logits = self.classification_head(cls_vector)  # (B,n_classes)
+
         if yb is None:
             loss = None
         else:
-            # compute negative log likelihood loss
-            # goal: return logits and loss
-            # isuse: pytorch expects dimensions differently
-            B, T, V = logits.shape
-            # so we need to juggle them around
-            # flatten logits and targets
-            logits = logits.view(B * T, V)
-            yb = yb.view(B * T)
-            # result: blocks and batches concatenated into one
-            # one batch has BxT training examples
-            # cross entropy returns one loss for the entire batch (mean loss)
+            # negative log likelihood, averaged over the bookings in the batch
+            # yb holds the class index of each booking, shape (B)
             loss = F.cross_entropy(input=logits, target=yb)
         return logits, loss
 
