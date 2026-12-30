@@ -44,6 +44,7 @@ OTHER = "<other>"  # the value is rare or not in the training data
 @dataclass(frozen=True)
 class ModelConfig:
     vocab_size: int  # (dim V) comes from the tokenizer at runtime
+    n_categorical: int  # number of categorical features
     n_numerical: int  # (dim F) number of numerical features
     n_classes: int  # number of target classes to predict
     n_embd: int  # (dim C) size of a token embedding, 512 in reference paper
@@ -330,6 +331,10 @@ class GPT(nn.Module):
         self.token_embedding_table: torch.nn.Embedding = nn.Embedding(
             num_embeddings=config.vocab_size, embedding_dim=config.n_embd
         )  # (V, C)
+        # one bias vector per categorical feature, shared by all its values
+        self.categorical_bias = nn.Parameter(
+            torch.randn(config.n_categorical, config.n_embd)
+        )
         self.numerical_embedding = NumericalEmbedding(config=config)
         # print("Embedding table:")
         # print(f"  {self.token_embedding_table}")
@@ -362,6 +367,9 @@ class GPT(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         # integer array indexing to get embeddings
         categorical_tokens = self.token_embedding_table(token_ids)  # (B,T,C)
+        # CLS is the first token and has no bias, so put a row of zeros on top
+        bias = F.pad(self.categorical_bias, pad=(0, 0, 1, 0))  # (T,C)
+        categorical_tokens = categorical_tokens + bias  # (B,T,C)
         numerical_tokens = self.numerical_embedding(numbers)  # (B,F,C)
 
         # append the numerical tokens to the sequence.
