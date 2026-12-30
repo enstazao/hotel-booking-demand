@@ -186,6 +186,20 @@ class NumericalEmbedding(nn.Module):
         return numbers.unsqueeze(-1) * self.weight + self.bias
 
 
+def encode_bookings(
+    X: pd.DataFrame,
+    y: pd.Series,
+    tokenizer: TableTokenizer,
+    scaler: NumericalScaler,
+    device: str,
+) -> EncodedBookings:
+    return EncodedBookings(
+        token_ids=tokenizer.encode(X).to(device),
+        numbers=scaler.encode(X).to(device),
+        labels=torch.tensor(y.to_numpy(), device=device),
+    )
+
+
 class AttentionHead(nn.Module):
     """One head of self-attention. Every token attends to every other token."""
 
@@ -410,6 +424,7 @@ def train(
     train_data: EncodedBookings,
     val_data: EncodedBookings,
     config: TrainConfig,
+    verbose: bool = True,
 ) -> list[EpochResult]:
     """Train with early stopping and return the losses of every epoch.
 
@@ -438,10 +453,11 @@ def train(
             val_loss=compute_loss(model, val_data, config.batch_size),
         )
         history.append(result)
-        print(
-            f"Epoch {epoch:>3}: train loss {result.train_loss:.4f}, "
-            f"val loss {result.val_loss:.4f}"
-        )
+        if verbose:
+            print(
+                f"Epoch {epoch:>3}: train loss {result.train_loss:.4f}, "
+                f"val loss {result.val_loss:.4f}"
+            )
 
         if result.val_loss < best_val_loss:
             best_epoch = epoch
@@ -452,7 +468,8 @@ def train(
             break
 
     model.load_state_dict(best_weights)
-    print(f"Best epoch: {best_epoch} with val loss {best_val_loss:.4f}")
+    if verbose:
+        print(f"Best epoch: {best_epoch} with val loss {best_val_loss:.4f}")
     return history
 
 
