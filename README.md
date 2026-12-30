@@ -52,3 +52,5 @@ val_loader = data["val_loader"]
 test_loader = data["test_loader"]
 n_features = data["n_features"]  # 164
 ```
+
+For cross-validation, `cross_validation_folds` returns the same 5 folds for every method. The test bookings are left out. Fit the encoding and scaling again in each fold.
