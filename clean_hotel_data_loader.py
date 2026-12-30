@@ -3,6 +3,7 @@
 import numpy as np
 import pandas as pd
 import torch
+from sklearn.model_selection import StratifiedGroupKFold
 from torch.utils.data import DataLoader, TensorDataset
 
 # Class to index mapping
@@ -57,6 +58,18 @@ def stratified_split(X, y, seed=42):
     in_val = np.isin(groups, val_groups)
     # Return the indices
     return np.flatnonzero(~in_test & ~in_val), np.flatnonzero(in_val), np.flatnonzero(in_test)
+
+# Folds for cross-validation, the same for every method
+def cross_validation_folds(X, y, n_folds=5, seed=42):
+    # Leave out the test bookings of stratified_split. Use the same seed for both
+    train_idx, val_idx, _ = stratified_split(X, y, seed=seed)
+    rows = np.sort(np.concatenate([train_idx, val_idx]))
+    # Bookings with the same features get the same group number and stay in one fold
+    groups = X.groupby(list(X.columns), dropna=False, sort=False).ngroup().to_numpy()
+    splitter = StratifiedGroupKFold(n_splits=n_folds, shuffle=True, random_state=seed)
+    folds = splitter.split(rows, y.to_numpy()[rows], groups[rows])
+    # Return the row positions in X as one (train, validation) pair per fold
+    return [(rows[train], rows[val]) for train, val in folds]
 
 # Group rare agents
 def group_rare_agents(X_train, X_other_list):

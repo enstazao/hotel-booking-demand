@@ -12,13 +12,27 @@ CATEGORICAL_COLUMNS = [
     "arrival_date_month",
     "meal",
     "market_segment",
-    "distribution_channel",
     "is_repeated_guest",
     "reserved_room_type",
     "deposit_type",
     "agent",
-    "company",
+    "has_company",
     "customer_type",
+]
+
+NUMERICAL_COLUMNS = [
+    "lead_time",
+    "arrival_date_year",
+    "stays_in_weekend_nights",
+    "stays_in_week_nights",
+    "adults",
+    "children",
+    "babies",
+    "previous_cancellations",
+    "previous_bookings_not_canceled",
+    "days_in_waiting_list",
+    "adr",
+    "total_of_special_requests",
 ]
 
 # special symbols
@@ -30,6 +44,8 @@ OTHER = "<other>"  # the value is rare or not in the training data
 @dataclass(frozen=True)
 class ModelConfig:
     vocab_size: int  # (dim V) comes from the tokenizer at runtime
+    n_categorical: int  # number of categorical features
+    n_numerical: int  # (dim F) number of numerical features
     n_classes: int  # number of target classes to predict
     n_embd: int  # (dim C) size of a token embedding, 512 in reference paper
     n_head: int  # number of independent attention heads
@@ -61,6 +77,41 @@ class EpochResult:
     epoch: int
     train_loss: float
     val_loss: float
+
+
+@dataclass(frozen=True)
+class EncodedBookings:
+    """The bookings as tensors, ready for the model."""
+
+    token_ids: torch.Tensor  # (N,T) CLS and the categorical features
+    numbers: torch.Tensor  # (N,F) scaled numerical features
+    labels: torch.Tensor  # (N) class indices
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def select(self, rows: torch.Tensor) -> "EncodedBookings":
+        return EncodedBookings(
+            self.token_ids[rows], self.numbers[rows], self.labels[rows]
+        )
+
+    def split(self, batch_size: int) -> list["EncodedBookings"]:
+        rows = torch.arange(len(self), device=self.labels.device)
+        return [self.select(batch) for batch in rows.split(batch_size)]
+
+
+class NumericalScaler:
+    """Scales the numerical columns of a table to mean 0 and standard deviation 1."""
+
+    def __init__(self, train_df: pd.DataFrame, columns: list[str]) -> None:
+        """Pass only training data, so nothing leaks from val or test."""
+        self.columns = columns
+        self.mean = train_df[columns].mean()
+        self.std = train_df[columns].std()
+
+    def encode(self, df: pd.DataFrame) -> torch.Tensor:
+        scaled = (df[self.columns] - self.mean) / self.std
+        return torch.tensor(scaled.to_numpy(), dtype=torch.float32)  # (N,F)
 
 
 class TableTokenizer:
@@ -115,6 +166,38 @@ class TableTokenizer:
 
     def decode(self, ids: list[int]) -> list[tuple[str, Hashable]]:
         return [self.vocab[i] for i in ids]
+
+
+class NumericalEmbedding(nn.Module):
+    """Turns each number into a token.
+
+    Every numerical feature has its own small linear layer with 1 input and C outputs.
+    The bias tells the features apart when their scaled value is 0.
+    """
+
+    def __init__(self, config: ModelConfig) -> None:
+        super().__init__()
+        # one row per feature. Same initial distribution as nn.Embedding
+        self.weight = nn.Parameter(torch.randn(config.n_numerical, config.n_embd))
+        self.bias = nn.Parameter(torch.randn(config.n_numerical, config.n_embd))
+
+    def forward(self, numbers: torch.Tensor) -> torch.Tensor:
+        # (B,F,1) * (F,C) + (F,C) -> (B,F,C)
+        return numbers.unsqueeze(-1) * self.weight + self.bias
+
+
+def encode_bookings(
+    X: pd.DataFrame,
+    y: pd.Series,
+    tokenizer: TableTokenizer,
+    scaler: NumericalScaler,
+    device: str,
+) -> EncodedBookings:
+    return EncodedBookings(
+        token_ids=tokenizer.encode(X).to(device),
+        numbers=scaler.encode(X).to(device),
+        labels=torch.tensor(y.to_numpy(), device=device),
+    )
 
 
 class AttentionHead(nn.Module):
@@ -262,6 +345,11 @@ class GPT(nn.Module):
         self.token_embedding_table: torch.nn.Embedding = nn.Embedding(
             num_embeddings=config.vocab_size, embedding_dim=config.n_embd
         )  # (V, C)
+        # one bias vector per categorical feature, shared by all its values
+        self.categorical_bias = nn.Parameter(
+            torch.randn(config.n_categorical, config.n_embd)
+        )
+        self.numerical_embedding = NumericalEmbedding(config=config)
         # print("Embedding table:")
         # print(f"  {self.token_embedding_table}")
         # print(f"  {self.token_embedding_table.weight.detach()}")
@@ -286,10 +374,21 @@ class GPT(nn.Module):
         self.config = config
 
     def forward(
-        self, xb: torch.Tensor, yb: torch.Tensor | None = None
+        self,
+        token_ids: torch.Tensor,  # (B,T)
+        numbers: torch.Tensor,  # (B,F)
+        yb: torch.Tensor | None = None,  # (B)
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         # integer array indexing to get embeddings
-        x = self.token_embedding_table(xb)  # (B,T,C)
+        categorical_tokens = self.token_embedding_table(token_ids)  # (B,T,C)
+        # CLS is the first token and has no bias, so put a row of zeros on top
+        bias = F.pad(self.categorical_bias, pad=(0, 0, 1, 0))  # (T,C)
+        categorical_tokens = categorical_tokens + bias  # (B,T,C)
+        numerical_tokens = self.numerical_embedding(numbers)  # (B,F,C)
+
+        # append the numerical tokens to the sequence.
+        # below, T counts all tokens, categorical and numerical
+        x = torch.cat(tensors=[categorical_tokens, numerical_tokens], dim=1)  # (B,T,C)
 
         # aiayn also applies dropout to the embeddings
         # zeroes out features of the embedding vectors
@@ -322,11 +421,10 @@ class GPT(nn.Module):
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    train_x: torch.Tensor,  # (N,T) token ids
-    train_y: torch.Tensor,  # (N) class indices
-    val_x: torch.Tensor,
-    val_y: torch.Tensor,
+    train_data: EncodedBookings,
+    val_data: EncodedBookings,
     config: TrainConfig,
+    verbose: bool = True,
 ) -> list[EpochResult]:
     """Train with early stopping and return the losses of every epoch.
 
@@ -341,23 +439,25 @@ def train(
         model.train()  # turns dropout on
 
         # visit every booking once per epoch, in a new random order
-        order = torch.randperm(len(train_x), device=train_x.device)
-        for batch in order.split(config.batch_size):
-            _, loss = model(train_x[batch], train_y[batch])
+        order = torch.randperm(len(train_data), device=train_data.labels.device)
+        for rows in order.split(config.batch_size):
+            batch = train_data.select(rows)
+            _, loss = model(batch.token_ids, batch.numbers, batch.labels)
             optimizer.zero_grad(set_to_none=True)  # reset gradients
             loss.backward()  # compute gradients
             optimizer.step()  # adjust weights using gradients
 
         result = EpochResult(
             epoch=epoch,
-            train_loss=compute_loss(model, train_x, train_y, config.batch_size),
-            val_loss=compute_loss(model, val_x, val_y, config.batch_size),
+            train_loss=compute_loss(model, train_data, config.batch_size),
+            val_loss=compute_loss(model, val_data, config.batch_size),
         )
         history.append(result)
-        print(
-            f"Epoch {epoch:>3}: train loss {result.train_loss:.4f}, "
-            f"val loss {result.val_loss:.4f}"
-        )
+        if verbose:
+            print(
+                f"Epoch {epoch:>3}: train loss {result.train_loss:.4f}, "
+                f"val loss {result.val_loss:.4f}"
+            )
 
         if result.val_loss < best_val_loss:
             best_epoch = epoch
@@ -368,29 +468,28 @@ def train(
             break
 
     model.load_state_dict(best_weights)
-    print(f"Best epoch: {best_epoch} with val loss {best_val_loss:.4f}")
+    if verbose:
+        print(f"Best epoch: {best_epoch} with val loss {best_val_loss:.4f}")
     return history
 
 
 @torch.no_grad()  # no backprop needed
-def compute_loss(
-    model: nn.Module, x: torch.Tensor, y: torch.Tensor, batch_size: int
-) -> float:
-    """Mean loss over all bookings in x."""
+def compute_loss(model: nn.Module, data: EncodedBookings, batch_size: int) -> float:
+    """Mean loss over all bookings in data."""
     model.eval()  # turns dropout off
 
     total_loss = 0.0
-    for xb, yb in zip(x.split(batch_size), y.split(batch_size)):
-        _, loss = model(xb, yb)
+    for batch in data.split(batch_size):
+        _, loss = model(batch.token_ids, batch.numbers, batch.labels)
         # the loss is a batch mean and the last batch can be smaller,
         # so weight it by the number of bookings
-        total_loss += loss.item() * len(xb)
-    return total_loss / len(x)
+        total_loss += loss.item() * len(batch)
+    return total_loss / len(data)
 
 
 @torch.no_grad()  # no backprop needed
-def predict(model: nn.Module, x: torch.Tensor) -> list[int]:
+def predict(model: nn.Module, data: EncodedBookings) -> list[int]:
     """Return the class index with the highest score for each booking."""
     model.eval()  # turns dropout off
-    logits, _ = model(x)  # (N,n_classes)
+    logits, _ = model(data.token_ids, data.numbers)  # (N,n_classes)
     return logits.argmax(dim=1).tolist()

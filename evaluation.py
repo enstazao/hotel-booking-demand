@@ -1,13 +1,12 @@
 """Scores and plots for comparing the predictions of a model with the true classes."""
 
 import matplotlib.pyplot as plt
-import pandas as pd
 from sklearn.metrics import ConfusionMatrixDisplay, classification_report
 
 from transformer import EpochResult
 
 
-def print_scores(y_true: pd.Series, predictions: list[str], classes: list[str]) -> None:
+def print_scores(y_true: list[str], predictions: list[str], classes: list[str]) -> None:
     """Print precision, recall and F1 for each class."""
     # zero_division=0: a class that is never predicted gets a precision of 0
     report = classification_report(
@@ -28,7 +27,7 @@ def plot_learning_curves(history: list[EpochResult]) -> None:
 
 
 def plot_confusion_matrix(
-    y_true: pd.Series, predictions: list[str], classes: list[str]
+    y_true: list[str], predictions: list[str], classes: list[str]
 ) -> None:
     """Plot the share of each true class that was predicted as each class."""
     _, ax = plt.subplots(figsize=(6, 4))
