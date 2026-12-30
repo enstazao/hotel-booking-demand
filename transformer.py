@@ -12,12 +12,11 @@ CATEGORICAL_COLUMNS = [
     "arrival_date_month",
     "meal",
     "market_segment",
-    "distribution_channel",
     "is_repeated_guest",
     "reserved_room_type",
     "deposit_type",
     "agent",
-    "company",
+    "has_company",
     "customer_type",
 ]
 
